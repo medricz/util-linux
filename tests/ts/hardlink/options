@@ -91,6 +91,20 @@ $TS_CMD_HARDLINK --quiet --content "$SRCDIR" >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
 show_srcdir | sed 's/\(1540236\).*/\1xxx\tperm/' >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
 ts_finalize_subtest
 
+ts_init_subtest "reflink-temporary-exists"
+if ! $TS_CMD_HARDLINK --version | grep -q "reflink"; then
+	ts_skip "reflink not supported"
+else
+	create_srcdir
+	# the newer file-a-3 is the one to keep
+	ln "$SRCDIR"/file-a-3 "$SRCDIR"/file-a-1.hardlink-temporary
+	$TS_CMD_HARDLINK --quiet --ignore-time --reflink=always \
+		"$SRCDIR"/file-a-1 "$SRCDIR"/file-a-3 2>&1 \
+		| sed 's|link /.*/file-a-3 to /.*/|link file-a-3 to |' >> "$TS_OUTPUT"
+	show_srcdir >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+fi
+ts_finalize_subtest
+
 ts_init_subtest "maximum-size-8191"
 create_srcdir
 echo "Number of test files: $(find "$SRCDIR" -type f | wc -l)" >> "$TS_OUTPUT"
