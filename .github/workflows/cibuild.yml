@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'cibuild'
+      - 'ci-test/**'
       - 'master'
       - 'next'
       - 'stable/**'
@@ -57,7 +58,6 @@ jobs:
       contents: read # to fetch code (actions/checkout)
       checks: write # to create new checks (coverallsapp/github-action)
     runs-on: ubuntu-latest
-    if: github.repository == 'util-linux/util-linux'
     concurrency:
       group: ${{ github.workflow }}-coveralls-${{ github.ref }}
       cancel-in-progress: true
@@ -79,11 +79,6 @@ jobs:
         run: |
           sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE,COVERAGE \
             .github/workflows/cibuild.sh CHECK
-      - name: Coveralls
-        uses: coverallsapp/github-action@master
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path-to-lcov: ./coverage.info
 
   meson:
     runs-on: ubuntu-latest
