@@ -91,6 +91,17 @@ $TS_CMD_HARDLINK --quiet --content "$SRCDIR" >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
 show_srcdir | sed 's/\(1540236\).*/\1xxx\tperm/' >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
 ts_finalize_subtest
 
+ts_init_subtest "respect-dir"
+create_srcdir
+# dir-2/sdir-2 is found twice, so its file-a-5 can be linked to file-a-3 and to
+# the file in dir-1/sdir-2, file-a-3 is newer
+touch -d @1540236331 "$SRCDIR"/dir-1/sdir-2/file-a-1*
+$TS_CMD_HARDLINK --quiet --ignore-mode --ignore-time --respect-dir \
+	"$SRCDIR" "$SRCDIR"/dir-1 "$SRCDIR"/dir-2 "$SRCDIR"/dir-2/sdir-2 \
+	>> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+show_srcdir >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+ts_finalize_subtest
+
 ts_init_subtest "maximum-size-8191"
 create_srcdir
 echo "Number of test files: $(find "$SRCDIR" -type f | wc -l)" >> "$TS_OUTPUT"

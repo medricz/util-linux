@@ -102,6 +102,8 @@ struct file {
 	struct file *next;
 	struct link {
 		struct link *next;
+		struct link *first;	/* same path in the first tree with it */
+		unsigned int linked;	/* has its best match, only set in @first */
 		int basename;
 		int dirname;
 #if __STDC_VERSION__ >= 199901L
@@ -230,6 +232,7 @@ static struct options {
  */
 static void *files;
 static void *files_by_ino;
+static void *links_by_path;	/* used with opts.respect_dir only */
 
 /*
  * last_signal
@@ -324,6 +327,15 @@ static int compare_nodes(const void *_a, const void *_b)
 		diff = CMP(a->st.st_size, b->st.st_size);
 
 	return diff;
+}
+
+/* Compare only paths */
+static int compare_paths(const void *_a, const void *_b)
+{
+	const struct link *a = _a;
+	const struct link *b = _b;
+
+	return strcmp(a->path, b->path);
 }
 
 /* Compare only filenames */
@@ -748,6 +760,14 @@ static inline int do_link(struct file *a,
 }
 #endif /* USE_REFLINK */
 
+/* The path has its best match, file_link() skips it after that */
+static inline void set_linked(struct link *l)
+{
+	/* --list-duplicates shows all matches */
+	if (!opts.list_duplicates)
+		l->first->linked = 1;
+}
+
 /**
  * file_link - Replace b with a link to a
  * @a: The first file
@@ -763,6 +783,10 @@ static int file_link(struct file *a, struct file *b, int reflink)
  file_link:
 	assert(a->links != NULL);
 	assert(b->links != NULL);
+
+	/* Found more than once and linked to a better match already */
+	if (b->links->first->linked)
+		goto next;
 
 	if (is_log_enabled(INFO)) {
 		char *ssz = size_to_human_string(SIZE_SUFFIX_3LETTER |
@@ -797,6 +821,8 @@ static int file_link(struct file *a, struct file *b, int reflink)
 			return FALSE;
 	}
 
+	set_linked(b->links);
+
 	/* Update statistics */
 	stats.linked++;
 
@@ -807,6 +833,7 @@ static int file_link(struct file *a, struct file *b, int reflink)
 	if (b->st.st_nlink == 0)
 		stats.saved += (uint64_t) a->st.st_blocks * 512;
 
+next:
 	/* Move the link from file b to a */
 	{
 		struct link *new_link = b->links;
@@ -918,9 +945,19 @@ static int inserter(const char *fpath, const struct stat *sb,
 	fil->links->basename = ftwbuf->base;
 	fil->links->dirname = rootbasesz;
 	fil->links->next = NULL;
+	fil->links->first = fil->links;
 	fil->tree_seqnum = curr_tree;
 
 	memcpy(fil->links->path, fpath, pathlen);
+
+	/* Directories may overlap, remember where a path was found first */
+	if (opts.respect_dir) {
+		struct link **first = tsearch(fil->links, &links_by_path, compare_paths);
+
+		if (first == NULL)
+			goto fail;
+		fil->links->first = *first;
+	}
 
 	node = tsearch(fil, &files_by_ino, compare_nodes_ino);
 
@@ -1175,6 +1212,8 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 				jlog(VERBOSE2,
 				     printf(_("Skipped (already reflink) %s"), other->links->path));
 				stats.ignored_reflinks++;
+				for (struct link *l = other->links; l; l = l->next)
+					set_linked(l);
 				continue;
 			}
 #endif
