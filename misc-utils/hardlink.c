@@ -230,6 +230,7 @@ static struct options {
  */
 static void *files;
 static void *files_by_ino;
+static void *replaced_paths;	/* used with opts.respect_dir only */
 
 /*
  * last_signal
@@ -324,6 +325,12 @@ static int compare_nodes(const void *_a, const void *_b)
 		diff = CMP(a->st.st_size, b->st.st_size);
 
 	return diff;
+}
+
+/* Compare only paths */
+static int compare_paths(const void *a, const void *b)
+{
+	return strcmp(a, b);
 }
 
 /* Compare only filenames */
@@ -764,6 +771,11 @@ static int file_link(struct file *a, struct file *b, int reflink)
 	assert(a->links != NULL);
 	assert(b->links != NULL);
 
+	/* Found more than once and already linked to a better match */
+	if (opts.respect_dir &&
+	    tfind(b->links->path, &replaced_paths, compare_paths))
+		goto next;
+
 	if (is_log_enabled(INFO)) {
 		char *ssz = size_to_human_string(SIZE_SUFFIX_3LETTER |
 				   SIZE_SUFFIX_SPACE |
@@ -797,6 +809,11 @@ static int file_link(struct file *a, struct file *b, int reflink)
 			return FALSE;
 	}
 
+	/* --list-duplicates shows all matches */
+	if (opts.respect_dir && !opts.list_duplicates &&
+	    !tsearch(b->links->path, &replaced_paths, compare_paths))
+		errx(EXIT_FAILURE, _("failed to allocate memory"));
+
 	/* Update statistics */
 	stats.linked++;
 
@@ -807,6 +824,7 @@ static int file_link(struct file *a, struct file *b, int reflink)
 	if (b->st.st_nlink == 0)
 		stats.saved += (uint64_t) a->st.st_blocks * 512;
 
+next:
 	/* Move the link from file b to a */
 	{
 		struct link *new_link = b->links;
