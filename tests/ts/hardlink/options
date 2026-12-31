@@ -116,6 +116,40 @@ $TS_CMD_HARDLINK --quiet --ignore-mode --ignore-time --respect-dir \
 show_srcdir >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
 ts_finalize_subtest
 
+ts_init_subtest "prioritize-trees"
+create_srcdir
+$TS_CMD_HARDLINK --quiet --content --prioritize-trees \
+	"$SRCDIR"/dir-2 "$SRCDIR"/dir-1 "$SRCDIR" >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+show_srcdir >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+ts_finalize_subtest
+
+ts_init_subtest "prioritize-trees-respect-name"
+create_srcdir
+# tree-2/y is newer and also linked to tree-1/x, but tree-1/y is the one to keep
+mkdir "$SRCDIR"/tree-{1,2}
+cp "$SRCDIR"/file-a-1 "$SRCDIR"/tree-1/x
+cp "$SRCDIR"/file-a-1 "$SRCDIR"/tree-1/y
+touch -d @1540236331 "$SRCDIR"/tree-1/x
+touch -d @1540236330 "$SRCDIR"/tree-1/y
+ln "$SRCDIR"/tree-1/x "$SRCDIR"/tree-2/y
+$TS_CMD_HARDLINK --quiet --ignore-time --respect-name --prioritize-trees \
+	"$SRCDIR"/tree-1 "$SRCDIR"/tree-2 >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+show_srcdir | grep '^tree-' | cut -f 1,2,4 >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+ts_finalize_subtest
+
+ts_init_subtest "prioritize-trees-respect-dir"
+create_srcdir
+# tree-2/a/x is linked to tree-1/a/x first, tree-3/x is the same file already
+mkdir -p "$SRCDIR"/tree-{1/a,2/a,3}
+cp "$SRCDIR"/file-a-1 "$SRCDIR"/tree-1/a/x
+cp "$SRCDIR"/file-a-1 "$SRCDIR"/tree-2/a/x
+ln "$SRCDIR"/tree-1/a/x "$SRCDIR"/tree-3/x
+$TS_CMD_HARDLINK --quiet --ignore-time --respect-dir --prioritize-trees \
+	"$SRCDIR"/tree-1 "$SRCDIR"/tree-2/a "$SRCDIR"/tree-2 "$SRCDIR"/tree-3 \
+	>> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+show_srcdir | grep '^tree-' | cut -f 1,2 >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+ts_finalize_subtest
+
 ts_init_subtest "maximum-size-8191"
 create_srcdir
 echo "Number of test files: $(find "$SRCDIR" -type f | wc -l)" >> "$TS_OUTPUT"

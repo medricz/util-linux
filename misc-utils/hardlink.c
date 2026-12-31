@@ -72,7 +72,7 @@
 static int quiet;		/* don't print anything */
 static int rootbasesz;		/* size of the directory for nftw() */
 
-static unsigned short curr_tree;	/* seq. number of the current top-level directory */
+static unsigned int curr_tree;	/* seq. number of the current top-level directory */
 
 #ifdef USE_REFLINK
 enum {
@@ -90,6 +90,7 @@ static struct ul_fileeq fileeq;
  * struct file - Information about a file
  * @st:       The stat buffer associated with the file
  * @next:     Next file with the same size
+ * @prev_trees: Last file from the earlier trees, set in the first file only
  * @basename: The offset off the basename in the filename
  * @path:     The path of the file
  *
@@ -100,6 +101,7 @@ struct file {
 	struct ul_fileeq_data data;
 
 	struct file *next;
+	struct file *prev_trees;
 	struct link {
 		struct link *next;
 		int basename;
@@ -113,7 +115,7 @@ struct file {
 #endif
 	} *links;
 
-	unsigned short tree_seqnum;
+	unsigned int tree_seqnum;
 };
 
 /**
@@ -685,15 +687,12 @@ static inline int file_may_link_to(const struct file *a, const struct file *b)
 static inline int file_compare(const struct file *a, const struct file *b)
 {
 	int res = 0;
-	if (a->st.st_dev == b->st.st_dev && a->st.st_ino == b->st.st_ino)
-		return 0;
-
 	if (res == 0 && opts.maximise)
 		res = CMP(a->st.st_nlink, b->st.st_nlink);
 	if (res == 0 && opts.minimise)
 		res = CMP(b->st.st_nlink, a->st.st_nlink);
 	if (res == 0 && opts.prio_trees)
-		res = CMP(a->tree_seqnum, b->tree_seqnum);
+		res = CMP(b->tree_seqnum, a->tree_seqnum);
 	if (res == 0)
 		res = opts.keep_oldest ? CMP(b->st.st_mtime, a->st.st_mtime)
 		    : CMP(a->st.st_mtime, b->st.st_mtime);
@@ -801,8 +800,12 @@ static int file_link(struct file *a, struct file *b, int reflink)
 		else if (rename(new_path, b->links->path) != 0) {
 			warn(_("cannot rename %s to %s"), a->links->path, new_path);
 			unlink(new_path);
-		} else
+		} else {
+			/* rename() does nothing if both are already the same file */
+			if (opts.respect_dir)
+				unlink(new_path);
 			failed = 0;
+		}
 
 		free(new_path);
 		if (failed)
@@ -972,15 +975,25 @@ static int inserter(const char *fpath, const struct stat *sb,
 
 			if (file_compare(fil, *node) >= 0) {
 				fil->next = *node;
+				fil->prev_trees = (*node)->prev_trees;
 				*node = fil;
 			} else {
-				for (l = *node; l != NULL; l = l->next) {
+				l = *node;
+
+				/* Files from earlier trees are first, skip them */
+				if (l->prev_trees &&
+				    file_compare(fil, l->prev_trees) < 0)
+					l = l->prev_trees;
+
+				for (; l != NULL; l = l->next) {
 					if (l->next != NULL
 					    && file_compare(fil, l->next) < 0)
 						continue;
 
 					fil->next = l->next;
 					l->next = fil;
+					if (l->tree_seqnum < fil->tree_seqnum)
+						(*node)->prev_trees = l;
 
 					break;
 				}
