@@ -987,23 +987,9 @@ static int inserter(const char *fpath, const struct stat *sb,
 			goto fail;
 
 		if (*node != fil) {
-			struct file *l;
-
-			if (file_compare(fil, *node) >= 0) {
-				fil->next = *node;
-				*node = fil;
-			} else {
-				for (l = *node; l != NULL; l = l->next) {
-					if (l->next != NULL
-					    && file_compare(fil, l->next) < 0)
-						continue;
-
-					fil->next = l->next;
-					l->next = fil;
-
-					break;
-				}
-			}
+			/* visitor() sorts the list */
+			fil->next = *node;
+			*node = fil;
 		}
 	}
 
@@ -1139,6 +1125,35 @@ static inline size_t count_nodes(struct file *x)
 	return ct;
 }
 
+/* Merge sort for files of the same size, the best one to keep comes first */
+static struct file *sort_files(struct file *a)
+{
+	struct file *b, *mid, *list = NULL, **end = &list;
+	size_t n = count_nodes(a) / 2;
+
+	if (n == 0)
+		return a;
+
+	for (mid = a; --n; mid = mid->next)
+		;
+	b = mid->next;
+	mid->next = NULL;
+
+	a = sort_files(a);
+	b = sort_files(b);
+
+	while (a && b) {
+		struct file **best = file_compare(a, b) >= 0 ? &a : &b;
+
+		*end = *best;
+		end = &(*best)->next;
+		*best = *end;
+	}
+	*end = a ? a : b;
+
+	return list;
+}
+
 /**
  * visitor - Callback for twalk()
  * @nodep: Pointer to a pointer to a #struct file
@@ -1151,16 +1166,16 @@ static inline size_t count_nodes(struct file *x)
  */
 static void visitor(const void *nodep, const VISIT which, const int depth)
 {
-	struct file *master = *(struct file **)nodep;
-	struct file *begin = master;
-	struct file *other;
+	struct file *master, *begin, *other;
 
 	(void)depth;
 
 	if (which != leaf && which != endorder)
 		return;
 
-	for (; master != NULL; master = master->next) {
+	begin = sort_files(*(struct file **)nodep);
+
+	for (master = begin; master != NULL; master = master->next) {
 		size_t nnodes, memsiz;
 		int may_reflink = 0;
 
