@@ -43,6 +43,24 @@ rm -f $IMAGE
 ts_finalize_subtest
 
 #
+# Report holes - hole at the end of the file and at the end of a range
+#
+ts_init_subtest "report-last-hole"
+{
+	truncate -s 4M "$IMAGE"
+	"$TS_CMD_FALLOCATE" --report-holes --verbose "$IMAGE"
+	dd if=/dev/zero bs=1M count=2 2>/dev/null | tr '\000' 'A' > "$IMAGE"
+	truncate -s 4M "$IMAGE"
+	"$TS_CMD_FALLOCATE" --report-holes --verbose "$IMAGE"
+	# data after the range
+	printf 'A' | dd of="$IMAGE" bs=1M seek=4 conv=notrunc 2>/dev/null
+	"$TS_CMD_FALLOCATE" --report-holes --verbose --offset 1MiB --length 2MiB "$IMAGE"
+} >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+ts_finalize_subtest
+
+rm -f $IMAGE
+
+#
 # Dig holes in a range - data right after the range must stay intact
 #
 ts_init_subtest "dig-holes-range"

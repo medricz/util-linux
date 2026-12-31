@@ -248,7 +248,7 @@ static void dig_holes(int fd, off_t file_off, off_t len)
 {
 	off_t file_end = len ? file_off + len : 0;
 	off_t hole_start = 0, hole_sz = 0;
-	off_t last_end = 0;
+	off_t last_end = file_off;
 	size_t  bufsz;
 	char *buf;
 	struct stat st;
@@ -286,8 +286,21 @@ static void dig_holes(int fd, off_t file_off, off_t len)
 
 		off = lseek(fd, file_off, SEEK_DATA);
 		if ((off == -1 && errno == ENXIO) ||
-		    (file_end && off >= file_end))
+		    (file_end && off >= file_end)) {
+			/*
+			 * No more data, the rest of the range is a hole.
+			 * SEEK_DATA also fails if the file was truncated in
+			 * the meantime, so check the size and ask again.
+			 */
+			end = file_end ? min(st.st_size, file_end) : st.st_size;
+			if (report && last_end < end &&
+			    (off >= end ||
+			     (lseek(fd, 0, SEEK_END) == st.st_size &&
+			      lseek(fd, last_end, SEEK_HOLE) == last_end &&
+			      lseek(fd, last_end, SEEK_DATA) == -1 && errno == ENXIO)))
+				update_holestat(&hstat, last_end, end, HOLETYPE_FILE);
 			break;
+		}
 
 		end = lseek(fd, off, SEEK_HOLE);
 		if (end > off && last_end < off)
