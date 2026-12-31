@@ -72,7 +72,7 @@
 static int quiet;		/* don't print anything */
 static int rootbasesz;		/* size of the directory for nftw() */
 
-static unsigned short curr_tree;	/* seq. number of the current top-level directory */
+static unsigned int curr_tree;	/* seq. number of the current top-level directory */
 
 #ifdef USE_REFLINK
 enum {
@@ -103,6 +103,7 @@ struct file {
 	struct link {
 		struct link *next;
 		struct link *first;	/* same path in the first tree with it */
+		unsigned int tree_seqnum;
 		unsigned int linked;	/* has its best match, only set in @first */
 		int basename;
 		int dirname;
@@ -115,7 +116,7 @@ struct file {
 #endif
 	} *links;
 
-	unsigned short tree_seqnum;
+	unsigned int tree_seqnum;
 };
 
 /**
@@ -690,15 +691,12 @@ static inline int file_may_link_to(const struct file *a, const struct file *b)
 static inline int file_compare(const struct file *a, const struct file *b)
 {
 	int res = 0;
-	if (a->st.st_dev == b->st.st_dev && a->st.st_ino == b->st.st_ino)
-		return 0;
-
 	if (res == 0 && opts.maximise)
 		res = CMP(a->st.st_nlink, b->st.st_nlink);
 	if (res == 0 && opts.minimise)
 		res = CMP(b->st.st_nlink, a->st.st_nlink);
 	if (res == 0 && opts.prio_trees)
-		res = CMP(a->tree_seqnum, b->tree_seqnum);
+		res = CMP(b->tree_seqnum, a->tree_seqnum);
 	if (res == 0)
 		res = opts.keep_oldest ? CMP(b->st.st_mtime, a->st.st_mtime)
 		    : CMP(a->st.st_mtime, b->st.st_mtime);
@@ -813,8 +811,12 @@ static int file_link(struct file *a, struct file *b, int reflink)
 		else if (rename(new_path, b->links->path) != 0) {
 			warn(_("cannot rename %s to %s"), a->links->path, new_path);
 			unlink(new_path);
-		} else
+		} else {
+			/* rename() does nothing if both are already the same file */
+			if (opts.respect_dir)
+				unlink(new_path);
 			failed = 0;
+		}
 
 		free(new_path);
 		if (failed)
@@ -946,7 +948,7 @@ static int inserter(const char *fpath, const struct stat *sb,
 	fil->links->dirname = rootbasesz;
 	fil->links->next = NULL;
 	fil->links->first = fil->links;
-	fil->tree_seqnum = curr_tree;
+	fil->links->tree_seqnum = curr_tree;
 
 	memcpy(fil->links->path, fpath, pathlen);
 
@@ -958,6 +960,7 @@ static int inserter(const char *fpath, const struct stat *sb,
 			goto fail;
 		fil->links->first = *first;
 	}
+	fil->tree_seqnum = fil->links->first->tree_seqnum;
 
 	node = tsearch(fil, &files_by_ino, compare_nodes_ino);
 
@@ -976,6 +979,8 @@ static int inserter(const char *fpath, const struct stat *sb,
 		} else {
 			fil->links->next = (*node)->links;
 			(*node)->links = fil->links;
+			if (fil->tree_seqnum < (*node)->tree_seqnum)
+				(*node)->tree_seqnum = fil->tree_seqnum;
 		}
 
 		free(fil);
@@ -1182,6 +1187,11 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		handle_interrupt();
 		if (master->links == NULL)
 			continue;
+
+		/* These paths are linked already, keep them together */
+		if (master->links->next)
+			for (struct link *l = master->links; l; l = l->next)
+				set_linked(l);
 
 		/* calculate per file max memory use */
 		nnodes = count_nodes(master);
