@@ -119,12 +119,19 @@ static int parse_sec(const char *t, usec_t *usec)
 
 		for (i = 0; i < ARRAY_SIZE(table); i++)
 			if (ul_startswith(e, table[i].suffix)) {
-				usec_t k = (usec_t) z * table[i].usec;
+				usec_t k = 0;
 
-				for (; n > 0; n--)
-					k /= 10;
+				/* add the decimals from the last to the first */
+				for (; n > 0; n--, z /= 10)
+					k = (k + z % 10 * table[i].usec) / 10;
 
-				r += (usec_t) l *table[i].usec + k;
+				if ((usec_t) l > (UINT64_MAX - k) / table[i].usec)
+					return -ERANGE;
+				k += (usec_t) l * table[i].usec;
+				if ((r + k) < r)
+					return -ERANGE;
+
+				r += k;
 				p = e + strlen(table[i].suffix);
 
 				something = TRUE;
@@ -171,14 +178,15 @@ static const char *parse_epoch_seconds(const char *t, struct tm *tm)
 	if (f < 1)
 		return NULL;
 	st = s;
-	if ((int64_t) st < s)
+	if ((int64_t) st != s)
 		return NULL;
 	if (!localtime_r(&st, tm))
 		return NULL;
 	return t + c;
 }
 
-static int parse_timestamp_reference(time_t x, const char *t, usec_t *usec)
+static int parse_timestamp_reference(time_t x, const char *t,
+				     usec_t *usec, time_t *sec)
 {
 	static const struct {
 		const char *name;
@@ -234,7 +242,7 @@ static int parse_timestamp_reference(time_t x, const char *t, usec_t *usec)
 	 */
 
 	assert(t);
-	assert(usec);
+	assert(usec || sec);
 
 	localtime_r(&x, &tm);
 	tm.tm_isdst = -1;
@@ -381,12 +389,26 @@ static int parse_timestamp_reference(time_t x, const char *t, usec_t *usec)
 	return -EINVAL;
 
  finish:
+	/* -1 is also the last second before 1970, then tm_wday is set */
+	tm.tm_wday = -1;
 	x = mktime(&tm);
-	if (x == (time_t)-1)
+	if (x == (time_t)-1 && (usec || tm.tm_wday == -1))
 		return -EINVAL;
 
 	if (weekday >= 0 && tm.tm_wday != weekday)
 		return -EINVAL;
+
+	if (sec) {
+		/* round down, the .5 of "@-1.5" is in @ret */
+		int64_t s = (int64_t) x + (int64_t) (plus / USEC_PER_SEC)
+					- (int64_t) (minus / USEC_PER_SEC);
+		if (minus % USEC_PER_SEC || (ret && *t == '@' && strchr(t, '-')))
+			s--;
+		if ((time_t) s != s)
+			return -ERANGE;
+		*sec = s;
+		return 0;
+	}
 
 	ret += (usec_t) x * USEC_PER_SEC;
 
@@ -405,7 +427,13 @@ static int parse_timestamp_reference(time_t x, const char *t, usec_t *usec)
 
 int ul_parse_timestamp(const char *t, usec_t *usec)
 {
-	return parse_timestamp_reference(time(NULL), t, usec);
+	return parse_timestamp_reference(time(NULL), t, usec, NULL);
+}
+
+/* Like ul_parse_timestamp(), but in seconds. Negative for times before 1970. */
+int ul_parse_timestamp_sec(const char *t, time_t *sec)
+{
+	return parse_timestamp_reference(time(NULL), t, NULL, sec);
 }
 
 /* Returns the difference in seconds between its argument and GMT. If if TP is
@@ -739,7 +767,26 @@ static int run_unittest_timestamp(void)
 		{ "tomorrow"               , 1674259200000000 },
 		{ "+5min"                  , 1674180727000000 },
 		{ "-5days"                 , 1673748427000000 },
+		{ "-13.750000years"        , 1240263427000000 },
 		{ "20120922163422"         , 1348331662000000 },
+	};
+	static const struct {
+		const char * const input;
+		time_t expected;
+		int rc;
+	} sec_testcases[] = {
+		{ "-1500ms"                , 1674180425 },
+		{ "1965-05-05"             , -147052800 },
+		{ "1965-12-31 23:59:59.5"  , -126230401 },
+		{ "1969-12-31 23:59:59"    , -1         },
+		{ "@-0.5"                  , -1         },
+		{ "@-1.5"                  , -2         },
+		/* does not fit in a 32-bit time_t */
+		{ "@-2147483649"           , sizeof(time_t) == 4 ? 0 : (time_t) -2147483649LL,
+					     sizeof(time_t) == 4 ? -EINVAL : 0 },
+		{ "-70.750000years"        , -558519773 },
+		{ "-585000years"           , 0, -ERANGE },
+		{ "-300000years 300000years", 0, -ERANGE },
 	};
 
 	setenv("TZ", "GMT", 1);
@@ -748,7 +795,7 @@ static int run_unittest_timestamp(void)
 	for (size_t i = 0; i < ARRAY_SIZE(testcases); i++) {
 		struct testcase t = testcases[i];
 		usec_t result;
-		int r = parse_timestamp_reference(reference, t.input, &result);
+		int r = parse_timestamp_reference(reference, t.input, &result, NULL);
 		if (r) {
 			fprintf(stderr, "Could not parse '%s'\n", t.input);
 			rc = EXIT_FAILURE;
@@ -757,6 +804,19 @@ static int run_unittest_timestamp(void)
 		if (result != t.expected) {
 			fprintf(stderr, "#%02zu %-25s: %"PRIu64" != %"PRIu64"\n",
 				i, t.input, result, t.expected);
+			rc = EXIT_FAILURE;
+		}
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(sec_testcases); i++) {
+		time_t result = 0, expected = sec_testcases[i].expected;
+		int r = parse_timestamp_reference(reference, sec_testcases[i].input,
+						  NULL, &result);
+
+		if (r != sec_testcases[i].rc || result != expected) {
+			fprintf(stderr, "#%02zu %-25s: %jd (%d) != %jd (%d)\n",
+				i, sec_testcases[i].input, (intmax_t) result, r,
+				(intmax_t) expected, sec_testcases[i].rc);
 			rc = EXIT_FAILURE;
 		}
 	}

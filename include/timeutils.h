@@ -52,6 +52,7 @@ typedef uint64_t nsec_t;
 #define FORMAT_TIMESPAN_MAX 64
 
 int ul_parse_timestamp(const char *t, usec_t *usec);
+int ul_parse_timestamp_sec(const char *t, time_t *sec);
 int get_gmtoff(const struct tm *tp);
 
 /* flags and masks for strxxx_iso() functions */

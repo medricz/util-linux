@@ -237,6 +237,7 @@ struct cal_month {
 	struct cal_month *next;
 };
 /* function prototypes */
+static bool parse_date(const struct cal_control *ctl, const char *str, struct tm *tm);
 static int leap_year(const struct cal_control *ctl, int32_t year);
 static int monthname_to_number(struct cal_control *ctl, const char *name);
 static void weekdays_init(struct cal_control *ctl);
@@ -280,7 +281,7 @@ static time_t cal_time(time_t *t)
 
 int main(int argc, char **argv)
 {
-	struct tm local_time;
+	struct tm local_time, date = { 0 };
 	time_t now;
 	int ch = 0, yflag = 0, Yflag = 0, cols = COLUMNS_MAX_THREE;
 
@@ -465,10 +466,13 @@ int main(int argc, char **argv)
 	ctl.week_width -= 1;
 
 	if (argc == 1 && !isdigit_string(*argv)) {
-		usec_t x;
+		time_t x;
+		/* cal <date> */
+		if (parse_date(&ctl, *argv, &date))
+			cal_time(&now);
 		/* cal <timestamp> */
-		if (ul_parse_timestamp(*argv, &x) == 0)
-			now = (time_t) (x / USEC_PER_SEC);
+		else if (ul_parse_timestamp_sec(*argv, &x) == 0)
+			now = x;
 		/* cal <monthname> */
 		else if ((ctl.req.month = monthname_to_number(&ctl, *argv)) > 0)
 			cal_time(&now);	/* this year */
@@ -479,6 +483,8 @@ int main(int argc, char **argv)
 		cal_time(&now);
 
 	localtime_r(&now, &local_time);
+	if (date.tm_mday)
+		local_time = date;
 
 	switch(argc) {
 	case 3:
@@ -521,8 +527,14 @@ int main(int argc, char **argv)
 		}
 		break;
 	case 0:
+		if (local_time.tm_year < SMALLEST_YEAR - 1900 ||
+		    local_time.tm_year >= JULIAN - 1900)
+			errx(EXIT_FAILURE, _("illegal year value"));
 		if (!ctl.req.week) {
-			ctl.req.day = local_time.tm_yday + 1;
+			/* tm_yday counts days in the Gregorian calendar */
+			ctl.req.day = day_in_year(&ctl, local_time.tm_mday,
+						  local_time.tm_mon + 1,
+						  local_time.tm_year + 1900);
 			if (!ctl.req.month)
 				ctl.req.month = local_time.tm_mon + 1;
 		}
@@ -622,6 +634,26 @@ int main(int argc, char **argv)
 		monthly(&ctl);
 
 	return EXIT_SUCCESS;
+}
+
+/*
+ * Read YYYY-MM-DD or YY-MM-DD if that date exists in the calendar that is shown.
+ * Don't use mktime() for it. Midnight may not exist in this timezone, and
+ * February 29 may exist only in the Julian calendar.
+ */
+static bool parse_date(const struct cal_control *ctl, const char *str, struct tm *tm)
+{
+	struct tm date = { 0 };
+	const char *end = strptime(str, "%y-%m-%d", &date);
+
+	if (!end)
+		end = strptime(str, "%Y-%m-%d", &date);
+	if (!end || *end || date.tm_mday < 1 || date.tm_mday >
+	    days_in_month[leap_year(ctl, date.tm_year + 1900)][date.tm_mon + 1])
+		return false;
+
+	*tm = date;
+	return true;
 }
 
 /* leap year -- account for gregorian reformation in 1752 */

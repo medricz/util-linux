@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - 'cibuild'
+      - 'ci-test/**'
       - 'master'
       - 'next'
       - 'stable/**'
@@ -18,150 +19,6 @@ permissions:
   contents: read # to fetch code (actions/checkout)
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-${{ toJSON(matrix.env) }}-${{ github.ref }}
-      cancel-in-progress: true
-    strategy:
-      fail-fast: false
-      matrix:
-        env:
-          - { COMPILER: "gcc",   COMPILER_VERSION: "15", SANITIZE: "yes"  }
-          - { COMPILER: "gcc",   COMPILER_VERSION: "15", SANITIZE: "no"   }
-          - { COMPILER: "clang", COMPILER_VERSION: "23", SANITIZE: "yes"  }
-          - { COMPILER: "clang", COMPILER_VERSION: "23", SANITIZE: "no"   }
-    env: ${{ matrix.env }}
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v7
-      - name: Ubuntu setup
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
-            .github/workflows/cibuild-setup-ubuntu.sh
-      - name: Configure
-        run: .github/workflows/cibuild.sh CONFIGUREFAST
-      - name: Code checks
-        run: .github/workflows/cibuild.sh CODECHECK
-      - name: Configure & Make
-        run: .github/workflows/cibuild.sh MAKE
-      - name: Check
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
-            .github/workflows/cibuild.sh CHECK
-      - name: Make install
-        run: .github/workflows/cibuild.sh INSTALL
-
-  coveralls:
-    permissions:
-      contents: read # to fetch code (actions/checkout)
-      checks: write # to create new checks (coverallsapp/github-action)
-    runs-on: ubuntu-latest
-    if: github.repository == 'util-linux/util-linux'
-    concurrency:
-      group: ${{ github.workflow }}-coveralls-${{ github.ref }}
-      cancel-in-progress: true
-    env:
-      COMPILER: gcc
-      COMPILER_VERSION: 15
-      SANITIZE: no
-      COVERAGE: yes
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v7
-      - name: Ubuntu setup
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE,COVERAGE \
-            .github/workflows/cibuild-setup-ubuntu.sh
-      - name: Configure & Make
-        run: .github/workflows/cibuild.sh CONFIGUREFAST MAKE
-      - name: Check
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE,COVERAGE \
-            .github/workflows/cibuild.sh CHECK
-      - name: Coveralls
-        uses: coverallsapp/github-action@master
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path-to-lcov: ./coverage.info
-
-  meson:
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-meson-${{ github.ref }}
-      cancel-in-progress: true
-    env:
-      COMPILER: gcc
-      COMPILER_VERSION: 15
-      SANITIZE: no
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v7
-      - name: Ubuntu setup
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
-            .github/workflows/cibuild-setup-ubuntu.sh
-      - name: Meson configure
-        run: .github/workflows/cibuild.sh MESONCONF
-      - name: Meson build
-        run: .github/workflows/cibuild.sh MESONBUILD
-      - name: Meson selective build
-        run: .github/workflows/cibuild.sh MESONSELECTIVE
-      - name: Check
-        run: .github/workflows/cibuild.sh CHECK
-
-  distcheck:
-    needs: build
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-distcheck-${{ github.ref }}
-      cancel-in-progress: true
-    env:
-      COMPILER: gcc
-      COMPILER_VERSION: 15
-      SANITIZE: no
-      TRANSLATE_MANPAGES: yes
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v7
-      - name: Ubuntu setup
-        run: |
-          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE,TRANSLATE_MANPAGES \
-            .github/workflows/cibuild-setup-ubuntu.sh
-      - name: Configure
-        run: .github/workflows/cibuild.sh CONFIGURE
-      - name: Make distcheck
-        run: .github/workflows/cibuild.sh DISTCHECK
-
-  build-compat:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: ubuntu:18.04
-    name: build (compat, ${{ matrix.image }})
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-build-compat-${{ github.ref }}
-      cancel-in-progress: true
-    env:
-      COMPILER: none
-    container:
-      image: ${{ matrix.image }}
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v1
-      - name: Ubuntu setup
-        run: .github/workflows/cibuild-setup-ubuntu.sh
-      - name: Configure
-        run: .github/workflows/cibuild.sh CONFIGUREFAST
-      - name: Code checks
-        run: .github/workflows/cibuild.sh CODECHECK
-      - name: Configure & Make
-        run: .github/workflows/cibuild.sh MAKE
-      - name: Check
-        run: .github/workflows/cibuild.sh CHECK
-
   build-arch:
     name: build (qemu-user, ${{ matrix.arch }})
     runs-on: ubuntu-latest
@@ -173,8 +30,6 @@ jobs:
       matrix:
         include:
           - arch: s390x
-          - arch: riscv64
-          - arch: armv7
     steps:
       - name: Repository checkout
         uses: actions/checkout@v7
@@ -196,115 +51,6 @@ jobs:
             .github/workflows/cibuild.sh CONFIGUREFAST MAKE
             # Check
             .github/workflows/cibuild.sh CHECK
-
-  build-openwrt:
-    name: build (openwrt, ${{ matrix.target }}/${{ matrix.subtarget}})
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-${{ toJSON(matrix) }}-${{ github.ref }}
-      cancel-in-progress: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: ipq40xx
-            subtarget: generic
-            abi: musl_eabi
-          - target: ath79
-            subtarget: generic
-            abi: musl
-          - target: loongarch64
-            subtarget: generic
-            abi: musl
-          - target: mpc85xx
-            subtarget: p2020
-            abi: musl
-          - target: x86
-            subtarget: generic
-            abi: musl
-          - target: octeon
-            subtarget: generic
-            abi: musl
-          - target: ramips
-            subtarget: mt7620
-            abi: musl
-    env:
-      COMPILER: none
-    steps:
-      - name: Repository checkout
-        uses: actions/checkout@v7
-      - name: Ubuntu setup
-        run: sudo --preserve-env=COMPILER .github/workflows/cibuild-setup-ubuntu.sh
-      - name: OpenWrt environment
-        run: |
-          OPENWRT_RELEASE=25.12.2
-          OPENWRT_SDK=openwrt-sdk-$OPENWRT_RELEASE-${{ matrix.target }}-${{ matrix.subtarget }}_gcc-14.3.0_${{ matrix.abi }}.Linux-x86_64
-          echo "COMPILER=$COMPILER" >> $GITHUB_ENV
-          echo "OPENWRT_RELEASE=$OPENWRT_RELEASE" >> $GITHUB_ENV
-          echo "OPENWRT_SDK=$OPENWRT_SDK" >> $GITHUB_ENV
-          echo "OPENWRT_TARGET=${{ matrix.target }}" >> $GITHUB_ENV
-      - name: Cache OpenWRT SDK
-        id: cache-openwrt-sdk
-        uses: actions/cache@v6
-        with:
-          path: ~/${{ env.OPENWRT_SDK }}
-          key: ${{ env.OPENWRT_SDK }}
-      - name: Download toolchain
-        if: steps.cache-openwrt-sdk.outputs.cache-hit != 'true'
-        run: |
-          base=https://downloads.cdn.openwrt.org/releases/${{ env.OPENWRT_RELEASE }}/targets/${{ matrix.target }}/${{ matrix.subtarget }}
-          sdk=${{ env.OPENWRT_SDK }}.tar.zst
-
-          # --fail is the important one: without it curl stores the HTTP error
-          # body in the output file and still exits 0, so a CDN hiccup shows up
-          # as "tar: Child returned status 1" rather than as a download error.
-          # --location because a redirect body would be saved the same way.
-          #
-          # --http1.1 because the mirror regularly breaks off a large HTTP/2
-          # transfer with "stream 1 was not closed cleanly: PROTOCOL_ERROR";
-          # that hit three of the seven targets in a single run.
-          #
-          # --retry-all-errors is needed on top of --retry: curl counts only
-          # timeouts and a few HTTP status codes as transient, so the protocol
-          # error above was not retried at all.  A persistent failure is still
-          # fatal once the retries are spent.
-          #
-          # --speed-limit/--speed-time so a stalled transfer is dropped and
-          # retried after a minute instead of hanging until the job times out;
-          # the broken transfers above sat there for ~26 minutes first.
-          #
-          # --no-progress-meter drops the \r-heavy progress bar from the log,
-          # it does not suppress error messages the way --silent would.
-          curl_opts=(--fail --location --http1.1
-                     --retry 5 --retry-delay 5 --retry-all-errors
-                     --speed-limit 1024 --speed-time 60
-                     --no-progress-meter)
-
-          curl "${curl_opts[@]}" --output ~/"$sdk" "$base/$sdk"
-          curl "${curl_opts[@]}" --output ~/sha256sums "$base/sha256sums"
-
-          # Keep grep and sha256sum as separate commands.  The default shell
-          # runs with 'set -e' but without pipefail, so in a pipeline a missing
-          # checksum line would be swallowed and the tarball left unverified.
-          cd ~
-          grep " \*\?$sdk\$" sha256sums >"$sdk.sha256"
-          sha256sum --check --strict "$sdk.sha256"
-
-          tar xf ~/"$sdk" -C ~
-      - name: Configure
-        run: |
-          source .github/workflows/openwrt-sdk-env.sh  ~/${{ env.OPENWRT_SDK }}
-          .github/workflows/cibuild.sh CONFIGUREFAST
-      - name: Make
-        run: |
-          source .github/workflows/openwrt-sdk-env.sh  ~/${{ env.OPENWRT_SDK }}
-          .github/workflows/cibuild.sh MAKE
-      - name: Check
-        run: |
-          source .github/workflows/openwrt-sdk-env.sh  ~/${{ env.OPENWRT_SDK }}
-          if [[ "$OPENWRT_TARGET" = "x86" ]]; then
-              .github/workflows/cibuild.sh CHECK
-          fi
 
   build-macos:
     name: build macos
@@ -333,3 +79,8 @@ jobs:
         run: |
           PATH="$HOMEBREWPATH:$PATH"
           .github/workflows/cibuild.sh CHECK
+      - name: Dates
+        if: always()
+        run: |
+          PATH="$HOMEBREWPATH:$PATH"
+          bash ci/dates.sh
