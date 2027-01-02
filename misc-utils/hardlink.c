@@ -114,6 +114,7 @@ struct file {
 	} *links;
 
 	unsigned short tree_seqnum;
+	bool is_ignored;		/* clone ignored by --skip-reflinks */
 };
 
 /**
@@ -1090,6 +1091,93 @@ done:
 		close(bf);
 	return rc;
 }
+
+/*
+ * Returns true if the filesystem reports all data of the file as shared, with
+ * another file or with a snapshot. Preallocated space is not data.
+ */
+static bool is_clone(const char *path)
+{
+	char buf[BUFSIZ] = { 0 };
+	struct fiemap *map = (struct fiemap *) buf;
+	bool shared = false, last = false;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0)
+		return false;
+
+	while (!last) {
+		size_t i;
+
+		/* no FIEMAP_FLAG_SYNC, it is slow if many files are new */
+		map->fm_length = ~0ULL;
+		map->fm_extent_count = (sizeof(buf) - sizeof(*map)) / sizeof(struct fiemap_extent);
+
+		if (ioctl(fd, FS_IOC_FIEMAP, (unsigned long) map) < 0) {
+			/* ZFS 2.4 has no FIEMAP. After other errors, ignore the file. */
+			shared = errno != EOPNOTSUPP && errno != ENOTTY;
+			break;
+		}
+		if (map->fm_mapped_extents == 0)
+			break;
+
+		for (i = 0; i < map->fm_mapped_extents; i++) {
+			struct fiemap_extent *e = &map->fm_extents[i];
+
+			if (e->fe_flags & FIEMAP_EXTENT_SHARED) {
+				shared = true;
+			} else if (!(e->fe_flags & FIEMAP_EXTENT_UNWRITTEN)) {
+				shared = false;
+				goto done;
+			}
+			if (e->fe_flags & FIEMAP_EXTENT_LAST)
+				last = true;
+			map->fm_start = e->fe_logical + e->fe_length;
+		}
+	}
+done:
+	close(fd);
+	return shared;
+}
+
+/**
+ * ignore_clones - Callback for twalk()
+ * @nodep: Pointer to a pointer to a #struct file
+ * @which: At which point this visit is (preorder, postorder, endorder)
+ * @depth: The depth of the node in the tree
+ *
+ * For --skip-reflinks without --reflink. is_reflink() is not enough there, a
+ * clone of any other file must not become a hardlink. This has to run before
+ * the first file is linked, because a link may leave a clone unshared. Then a
+ * real run would link more files than --dry-run says.
+ */
+static void ignore_clones(const void *nodep, const VISIT which, const int depth)
+{
+	struct file *begin = *(struct file **)nodep;
+	struct file *file, *other;
+
+	(void)depth;
+
+	if (which != leaf && which != endorder)
+		return;
+
+	for (file = begin; file != NULL; file = file->next) {
+		handle_interrupt();
+
+		/* don't open files that cannot be linked */
+		for (other = begin; other != NULL; other = other->next)
+			if (file_may_link_to(file, other))
+				break;
+
+		if (!other || !is_clone(file->links->path))
+			continue;
+
+		jlog(VERBOSE2,
+		     printf(_("Skipped (already reflink) %s"), file->links->path));
+		stats.ignored_reflinks++;
+		file->is_ignored = true;
+	}
+}
 #endif /* USE_REFLINK */
 
 static inline size_t count_nodes(struct file *x)
@@ -1128,7 +1216,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		int may_reflink = 0;
 
 		handle_interrupt();
-		if (master->links == NULL)
+		if (master->links == NULL || master->is_ignored)
 			continue;
 
 		/* calculate per file max memory use */
@@ -1146,7 +1234,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 		}
 
 #ifdef USE_REFLINK
-		if (reflink_mode || reflinks_skip) {
+		if (reflink_mode) {
 			may_reflink =
 				reflink_mode == REFLINK_ALWAYS ? 1 :
 				is_reflink_compatible(master->st.st_dev,
@@ -1161,7 +1249,7 @@ static void visitor(const void *nodep, const VISIT which, const int depth)
 			assert(other != other->next);
 			assert(other->st.st_size == master->st.st_size);
 
-			if (!other->links)
+			if (!other->links || other->is_ignored)
 				continue;
 
 			/* check file attributes, etc. */
@@ -1578,6 +1666,10 @@ int main(int argc, char *argv[])
 		rootbasesz = 0;
 	}
 
+#ifdef USE_REFLINK
+	if (reflinks_skip && reflink_mode == REFLINK_NEVER)
+		twalk(files, ignore_clones);
+#endif
 	twalk(files, visitor);
 
 	ul_fileeq_deinit(&fileeq);

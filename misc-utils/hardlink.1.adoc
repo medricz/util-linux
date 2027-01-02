@@ -114,7 +114,7 @@ The argument *always* disables filesystem-type detection and the fallback to har
 which means that only reflinks are allowed.
 
 *--skip-reflinks*::
-Ignore already cloned files. This option may be used without *--reflink* when creating classic hardlinks.
+Ignore already cloned files. This option may be used without *--reflink* when creating classic hardlinks. In that case, a file is ignored if the filesystem reports all its data as shared. BTRFS can also do this for files in a snapshot. ZFS 2.4 does not report shared data, so cloned files are not ignored there.
 
 *--real-size*::
 Use real file size (blocks allocated on disk) rather than apparent file size when applying *--minimum-size* and *--maximum-size* filters. This is useful for excluding sparse files that have large apparent size but use little or no actual disk space.

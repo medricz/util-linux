@@ -53,6 +53,7 @@ summary_clean()
 }
 
 FSBLKSIZE=$(stat --file-system --format=%s "$TS_OUTDIR")
+FSTYPE=$(stat --file-system --format=%T "$TS_OUTDIR")
 
 create_srcdir
 
@@ -150,6 +151,30 @@ else
 	echo "sparse-a links: $(stat -c %h "$SPDIR"/sparse-a)" >> "$TS_OUTPUT"
 	rm -rf "$SPDIR"
 fi
+ts_finalize_subtest
+
+# copies become hardlinks, clones are not replaced and not used as source
+ts_init_subtest "skip-reflinks"
+CLDIR="$TS_OUTDIR/clonesdir"
+rm -rf "$CLDIR"
+mkdir -p "$CLDIR"
+dd if=/dev/urandom of="$CLDIR"/file-a bs=4096 count=2 2>/dev/null
+# not cp or cat, they may create reflinks
+dd if="$CLDIR"/file-a of="$CLDIR"/file-b bs=4096 2>/dev/null
+dd if="$CLDIR"/file-a of="$CLDIR"/clone-a bs=4096 2>/dev/null
+if ! $TS_CMD_HARDLINK --version | grep -q "reflink"; then
+	ts_skip "reflink not supported"
+elif [ "$FSTYPE" != "btrfs" ] && [ "$FSTYPE" != "xfs" ]; then
+	ts_skip "filesystem is not btrfs or xfs"
+elif ! cp --reflink=always "$CLDIR"/clone-a "$CLDIR"/clone-b 2>/dev/null; then
+	ts_skip "cannot create reflinks"
+else
+	# the newest file is preferred
+	touch -d "1 hour ago" "$CLDIR"/file-a "$CLDIR"/file-b "$CLDIR"/clone-b
+	$TS_CMD_HARDLINK --quiet --ignore-time --skip-reflinks "$CLDIR" >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+	find "$CLDIR" -type f -printf "%f links: %n\n" | sort >> "$TS_OUTPUT" 2>> "$TS_ERRLOG"
+fi
+rm -rf "$CLDIR"
 ts_finalize_subtest
 
 rm -rf "$SRCDIR"
